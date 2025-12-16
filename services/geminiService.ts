@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, Schema, Modality } from "@google/genai";
+import { GoogleGenAI, Type, Schema, Modality, HarmCategory, HarmBlockThreshold } from "@google/genai";
 import { ScamAnalysisResult } from "../types";
 
 // Define the response schema explicitly to ensure structured JSON output
@@ -108,8 +108,42 @@ const runClientHeuristics = (text: string): string[] => {
   return flags;
 };
 
+// Resolve API key from multiple possible sources and fail fast if missing
+const getApiKey = (): string => {
+  const key =
+    (typeof process !== 'undefined' && (process as any).env && ((process as any).env.API_KEY || (process as any).env.GEMINI_API_KEY)) ||
+    (typeof import.meta !== 'undefined' && (import.meta as any)?.env?.VITE_GEMINI_API_KEY);
+  if (!key) {
+    throw new Error("Gemini API key is missing. Configure GEMINI_API_KEY (or VITE_GEMINI_API_KEY) in your environment.");
+  }
+  return key as string;
+};
+
+const getClient = () => new GoogleGenAI({ apiKey: getApiKey() });
+
+// Normalize text output from different SDK response shapes
+const extractResponseText = async (response: any): Promise<string> => {
+  try {
+    if (typeof response?.text === 'function') {
+      const t = await response.text();
+      if (t) return String(t);
+    }
+    if (typeof response?.text === 'string') {
+      return response.text as string;
+    }
+    const parts = response?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+      const joined = parts.map((p: any) => p?.text || p?.inlineData?.data || '').join('').trim();
+      if (joined) return joined;
+    }
+  } catch (e) {
+    // fall through to error below
+  }
+  throw new Error('No response text received from AI.');
+};
+
 export const analyzeText = async (text: string): Promise<ScamAnalysisResult> => {
-  const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+  const ai = getClient();
   
   // Run local heuristics
   const localFlags = runClientHeuristics(text);
@@ -160,20 +194,16 @@ export const analyzeText = async (text: string): Promise<ScamAnalysisResult> => 
           responseSchema: analysisSchema,
           maxOutputTokens: 8192,
           safetySettings: [
-            { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
-            { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
-            { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
-            { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+            { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
           ],
         },
       });
 
-      if (!response.text) {
-        throw new Error("No response received from AI.");
-      }
-
       // Clean up potential markdown code blocks before parsing
-      let jsonString = response.text.trim();
+      let jsonString = (await extractResponseText(response)).trim();
       if (jsonString.startsWith('```json')) {
         jsonString = jsonString.replace(/^```json\s*/, '').replace(/\s*```$/, '');
       } else if (jsonString.startsWith('```')) {
@@ -198,16 +228,16 @@ export const analyzeText = async (text: string): Promise<ScamAnalysisResult> => 
 
 // Initialize a chat session for the chatbot feature
 export const getChatSession = () => {
-  const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+  const ai = getClient();
   return ai.chats.create({
     model: 'gemini-2.5-flash',
     config: {
       systemInstruction: "You are CyberRakshak's friendly AI assistant. Your goal is to help users identify potential scams, understand cybersecurity terms, and learn how to stay safe online. Keep your answers concise, reassuring, and easy to understand for non-technical users. Avoid complex jargon unless you explain it.",
       safetySettings: [
-        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
-        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
-        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+        { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
       ],
     }
   });
@@ -248,7 +278,7 @@ async function decodeAudioData(
 
 // Function to generate speech using Gemini 2.5 Flash TTS
 export const generateSpeech = async (text: string): Promise<AudioBuffer> => {
-  const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+  const ai = getClient();
 
   try {
     const response = await ai.models.generateContent({
