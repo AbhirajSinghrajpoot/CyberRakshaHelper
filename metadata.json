@@ -1,0 +1,8 @@
+{
+  "name": "CyberRakshak - Scam Detector AI",
+  "description": "A user-friendly tool designed for non-tech users to check suspicious messages or links for scams using Gemini AI. Provides instant feedback in Hindi and English.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
